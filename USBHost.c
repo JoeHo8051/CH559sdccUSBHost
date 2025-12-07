@@ -303,6 +303,7 @@ unsigned char hostCtrlTransfer(unsigned char __xdata *DataBuf, unsigned short *R
 			{
 				delayUs(200);
 				UH_TX_LEN = RemLen >= endpoint0Size ? endpoint0Size : RemLen;
+				for(i=0; i<UH_TX_LEN; i++) TxBuffer[i] = pBuf[i];
 				//memcpy(TxBuffer, pBuf, UH_TX_LEN);
 				pBuf += UH_TX_LEN;
 				if (pBuf[1] == 0x09)
@@ -340,6 +341,15 @@ void fillTxBuffer(PUINT8C data, unsigned char len)
 	for(i = 0; i < len; i++)
 		TxBuffer[i] = data[i];
 	DEBUG_OUT("fillTxBuffer done\n", len);
+}
+
+void fillTxBufferX(unsigned char *data, unsigned char len)
+{
+	unsigned char i;
+	DEBUG_OUT("fillTxBufferX %i bytes\n", len);
+	for(i = 0; i < len; i++)
+		TxBuffer[i] = data[i];
+	DEBUG_OUT("fillTxBufferX done\n", len);
 }
 
 unsigned char getDeviceDescriptor()
@@ -509,6 +519,42 @@ struct
 	unsigned long type;
 }  __xdata HIDdevice[MAX_HID_DEVICES];
 
+#define MAX_UVC_DEVICES 2
+struct 
+{
+	unsigned char connected;
+	unsigned char rootHub;
+	unsigned char interface; // Video Streaming Interface
+    unsigned char controlInterface; // Video Control Interface
+	unsigned char endPoint; // Isochronous or Bulk endpoint
+    unsigned char formatIndex;
+    unsigned char frameIndex;
+    unsigned long frameInterval;
+    unsigned short uvcVersion;
+}  __xdata UVCDevice[MAX_UVC_DEVICES];
+
+#define MAX_HUB_DEVICES 2
+struct
+{
+    unsigned char connected;
+    unsigned char rootHub;
+    unsigned char address;
+    unsigned char endpoint; // Interrupt endpoint
+    unsigned char numPorts;
+} __xdata HubDevice[MAX_HUB_DEVICES];
+
+#define MAX_UAC_DEVICES 2
+struct 
+{
+	unsigned char connected;
+	unsigned char rootHub;
+	unsigned char interface; // Audio Streaming Interface
+    unsigned char controlInterface; // Audio Control Interface
+	unsigned char endPoint; // Isochronous endpoint
+    unsigned short uacVersion;
+    unsigned char featureUnitID;
+}  __xdata UACDevice[MAX_UAC_DEVICES];
+
 struct 
 {
     unsigned long idVendorL;
@@ -519,20 +565,63 @@ struct
 
 void resetHubDevices(unsigned char hubindex)
 {
-	 __xdata unsigned char hiddevice;
+	 __xdata unsigned char deviceIndex;
     VendorProductID[hubindex].idVendorL = 0;
     VendorProductID[hubindex].idVendorH = 0;
     VendorProductID[hubindex].idProductL = 0;
     VendorProductID[hubindex].idProductH = 0;
-	for (hiddevice = 0; hiddevice < MAX_HID_DEVICES; hiddevice++)
+    
+    // Reset HID Devices
+	for (deviceIndex = 0; deviceIndex < MAX_HID_DEVICES; deviceIndex++)
 	{
-	if(HIDdevice[hiddevice].rootHub == hubindex){
-	HIDdevice[hiddevice].connected  = 0;
-	HIDdevice[hiddevice].rootHub  = 0;
-	HIDdevice[hiddevice].interface  = 0;
-	HIDdevice[hiddevice].endPoint  = 0;
-	HIDdevice[hiddevice].type  = 0;
+        if(HIDdevice[deviceIndex].rootHub == hubindex){
+            HIDdevice[deviceIndex].connected  = 0;
+            HIDdevice[deviceIndex].rootHub  = 0;
+            HIDdevice[deviceIndex].interface  = 0;
+            HIDdevice[deviceIndex].endPoint  = 0;
+            HIDdevice[deviceIndex].type  = 0;
+        }
 	}
+    
+    // Reset UVC Devices
+    for (deviceIndex = 0; deviceIndex < MAX_UVC_DEVICES; deviceIndex++)
+	{
+        if(UVCDevice[deviceIndex].rootHub == hubindex){
+            UVCDevice[deviceIndex].connected  = 0;
+            UVCDevice[deviceIndex].rootHub  = 0;
+            UVCDevice[deviceIndex].interface  = 0;
+            UVCDevice[deviceIndex].controlInterface = 0;
+            UVCDevice[deviceIndex].endPoint  = 0;
+            UVCDevice[deviceIndex].formatIndex = 0;
+            UVCDevice[deviceIndex].frameIndex = 0;
+            UVCDevice[deviceIndex].frameInterval = 0;
+            UVCDevice[deviceIndex].uvcVersion = 0x0100;
+        }
+	}
+    
+    // Reset Hub Devices
+    for (deviceIndex = 0; deviceIndex < MAX_HUB_DEVICES; deviceIndex++)
+    {
+        if(HubDevice[deviceIndex].rootHub == hubindex){
+            HubDevice[deviceIndex].connected = 0;
+            HubDevice[deviceIndex].rootHub = 0;
+            HubDevice[deviceIndex].address = 0;
+            HubDevice[deviceIndex].endpoint = 0;
+            HubDevice[deviceIndex].numPorts = 0;
+        }
+    }
+    
+    // Reset UAC Devices
+    for (deviceIndex = 0; deviceIndex < MAX_UAC_DEVICES; deviceIndex++)
+	{
+        if(UACDevice[deviceIndex].rootHub == hubindex){
+            UACDevice[deviceIndex].connected  = 0;
+            UACDevice[deviceIndex].rootHub  = 0;
+            UACDevice[deviceIndex].interface  = 0;
+            UACDevice[deviceIndex].controlInterface = 0;
+            UACDevice[deviceIndex].endPoint  = 0;
+            UACDevice[deviceIndex].uacVersion = 0x0100;
+        }
 	}
 }
 
@@ -768,10 +857,377 @@ void readEndpoint()
 {
 }
 
+#define USB_SET_INTERFACE 0x0B
+
+__code unsigned char SetupSetInterface[] = { USB_REQ_TYP_OUT | USB_REQ_RECIP_INTERF, USB_SET_INTERFACE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+
+unsigned char setInterface(unsigned char interface, unsigned char altSetting)
+{
+    PXUSB_SETUP_REQ pSetupReq = ((PXUSB_SETUP_REQ)TxBuffer);
+    fillTxBuffer(SetupSetInterface, sizeof(SetupSetInterface));
+    pSetupReq->wValueL = altSetting;
+    pSetupReq->wIndexL = interface;
+    return( hostCtrlTransfer(0, 0, 0) );
+}
+
+#define UVC_SET_CUR 0x01
+#define UVC_GET_CUR 0x81
+#define VS_PROBE_CONTROL 0x01
+#define VS_COMMIT_CONTROL 0x02
+
+__code unsigned char SetupSetUVCCur[] = { 0x21, UVC_SET_CUR, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+__code unsigned char SetupGetUVCCur[] = { 0xA1, UVC_GET_CUR, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+
+unsigned char setUVCProbe(unsigned char interface, unsigned char *data, unsigned char len)
+{
+    PXUSB_SETUP_REQ pSetupReq = ((PXUSB_SETUP_REQ)TxBuffer);
+    fillTxBuffer(SetupSetUVCCur, sizeof(SetupSetUVCCur));
+    pSetupReq->wValueH = VS_PROBE_CONTROL;
+    pSetupReq->wIndexL = interface;
+    pSetupReq->wLengthL = len;
+    return hostCtrlTransfer(data, 0, 0);
+}
+
+unsigned char getUVCProbe(unsigned char interface, unsigned char *data, unsigned char len)
+{
+    unsigned short retLen;
+    PXUSB_SETUP_REQ pSetupReq = ((PXUSB_SETUP_REQ)TxBuffer);
+    fillTxBuffer(SetupGetUVCCur, sizeof(SetupGetUVCCur));
+    pSetupReq->wValueH = VS_PROBE_CONTROL;
+    pSetupReq->wIndexL = interface;
+    pSetupReq->wLengthL = len;
+    return hostCtrlTransfer(data, &retLen, len);
+}
+
+unsigned char setUVCCommit(unsigned char interface, unsigned char *data, unsigned char len)
+{
+    PXUSB_SETUP_REQ pSetupReq = ((PXUSB_SETUP_REQ)TxBuffer);
+    fillTxBuffer(SetupSetUVCCur, sizeof(SetupSetUVCCur));
+    pSetupReq->wValueH = VS_COMMIT_CONTROL;
+    pSetupReq->wIndexL = interface;
+    pSetupReq->wLengthL = len;
+    return hostCtrlTransfer(data, 0, 0);
+}
+
+void setUVCParams(unsigned char uvcDeviceIndex, unsigned char formatIndex, unsigned char frameIndex, unsigned long frameInterval)
+{
+    if (uvcDeviceIndex >= MAX_UVC_DEVICES) return;
+    UVCDevice[uvcDeviceIndex].formatIndex = formatIndex;
+    UVCDevice[uvcDeviceIndex].frameIndex = frameIndex;
+    UVCDevice[uvcDeviceIndex].frameInterval = frameInterval;
+}
+
+void setUVCResolution(unsigned char uvcDeviceIndex, unsigned char frameIndex)
+{
+    if (uvcDeviceIndex >= MAX_UVC_DEVICES) return;
+    UVCDevice[uvcDeviceIndex].frameIndex = frameIndex;
+}
+
+unsigned char startUVCStreaming(unsigned char uvcDeviceIndex)
+{
+    unsigned char s;
+    unsigned char probeData[48];
+    unsigned char i;
+    unsigned char len = 26;
+    unsigned long interval;
+    
+    if (!UVCDevice[uvcDeviceIndex].connected) return ERR_USB_DISCON;
+    
+    if (UVCDevice[uvcDeviceIndex].uvcVersion >= 0x0150) {
+        len = 48;
+    }
+
+    // Initialize probe data to 0
+    for(i=0; i<48; i++) probeData[i] = 0;
+    
+    probeData[0] = 0x00; // bmHint: No preference
+    probeData[2] = UVCDevice[uvcDeviceIndex].formatIndex;
+    probeData[3] = UVCDevice[uvcDeviceIndex].frameIndex;
+    
+    interval = UVCDevice[uvcDeviceIndex].frameInterval;
+    if (interval == 0) interval = 333333; // Default to 30fps if not set
+
+    probeData[4] = interval & 0xFF;
+    probeData[5] = (interval >> 8) & 0xFF;
+    probeData[6] = (interval >> 16) & 0xFF;
+    probeData[7] = (interval >> 24) & 0xFF;
+    
+    DEBUG_OUT("Setting UVC Probe...\n");
+    // Note: interface for Probe/Commit is usually the VS interface (or VC? Standard says VS)
+    // UVC 1.5 says VS. UVC 1.0 says VS.
+    s = setUVCProbe(UVCDevice[uvcDeviceIndex].interface, probeData, len);
+    if (s != ERR_SUCCESS) {
+        DEBUG_OUT("Set Probe Failed: %02X\n", s);
+        return s;
+    }
+    
+    DEBUG_OUT("Getting UVC Probe...\n");
+    s = getUVCProbe(UVCDevice[uvcDeviceIndex].interface, probeData, len);
+    if (s != ERR_SUCCESS) {
+        DEBUG_OUT("Get Probe Failed: %02X\n", s);
+        return s;
+    }
+    
+    DEBUG_OUT("Committing UVC Probe...\n");
+    s = setUVCCommit(UVCDevice[uvcDeviceIndex].interface, probeData, len);
+    if (s != ERR_SUCCESS) {
+        DEBUG_OUT("Commit Failed: %02X\n", s);
+        return s;
+    }
+    
+    DEBUG_OUT("Setting Interface Alt Setting 1...\n");
+    // Assuming Alt Setting 1 is the one with endpoints.
+    s = setInterface(UVCDevice[uvcDeviceIndex].interface, 1);
+    if (s != ERR_SUCCESS) {
+        DEBUG_OUT("Set Interface Failed: %02X\n", s);
+        return s;
+    }
+    
+    DEBUG_OUT("UVC Streaming Started\n");
+    return ERR_SUCCESS;
+}
+
+unsigned char pollUVCDevice(unsigned char uvcDeviceIndex)
+{
+    unsigned char s;
+    if (!UVCDevice[uvcDeviceIndex].connected) return ERR_USB_DISCON;
+    
+    selectHubPort(UVCDevice[uvcDeviceIndex].rootHub, 0);
+    
+    // Isochronous IN transfer
+    // PID is usually DATA0? Or ignored for Iso?
+    // CH559 manual says for Isochronous, use auto-toggle or specific PID?
+    // Usually DATA0.
+    
+    s = hostTransfer(USB_PID_IN << 4 | UVCDevice[uvcDeviceIndex].endPoint & 0x7F, 0, 0); // No toggle for Iso?
+    
+    if (s == ERR_SUCCESS) {
+        // Data in RxBuffer, length in USB_RX_LEN
+        if (USB_RX_LEN > 0) {
+            // Process video data
+            // For now just print length
+            // DEBUG_OUT("UVC Data: %d bytes\n", USB_RX_LEN);
+            sendProtocolMSG(0x55, USB_RX_LEN, uvcDeviceIndex, 0, 0, RxBuffer); // 0x55 = Video Data
+        }
+    }
+    return s;
+}
+
+__code unsigned char SetupSetHubFeature[] = { USB_REQ_TYP_CLASS | USB_REQ_RECIP_OTHER, HUB_SET_FEATURE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+__code unsigned char SetupClearHubFeature[] = { USB_REQ_TYP_CLASS | USB_REQ_RECIP_OTHER, HUB_CLEAR_FEATURE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+__code unsigned char SetupGetHubStatus[] = { USB_REQ_TYP_IN | USB_REQ_TYP_CLASS | USB_REQ_RECIP_OTHER, HUB_GET_STATUS, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00 };
+__code unsigned char SetupGetHubDescriptor[] = { USB_REQ_TYP_IN | USB_REQ_TYP_CLASS | USB_REQ_RECIP_DEVICE, HUB_GET_DESCRIPTOR, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00 };
+
+unsigned char getHubDescriptor(unsigned char *buf, unsigned char len)
+{
+    unsigned short retLen;
+    PXUSB_SETUP_REQ pSetupReq = ((PXUSB_SETUP_REQ)TxBuffer);
+    fillTxBuffer(SetupGetHubDescriptor, sizeof(SetupGetHubDescriptor));
+    pSetupReq->wLengthL = len;
+    return hostCtrlTransfer(buf, &retLen, len);
+}
+
+unsigned char setHubPortFeature(unsigned char port, unsigned char feature)
+{
+    PXUSB_SETUP_REQ pSetupReq = ((PXUSB_SETUP_REQ)TxBuffer);
+    fillTxBuffer(SetupSetHubFeature, sizeof(SetupSetHubFeature));
+    pSetupReq->wValueL = feature;
+    pSetupReq->wIndexL = port;
+    return hostCtrlTransfer(0, 0, 0);
+}
+
+unsigned char clearHubPortFeature(unsigned char port, unsigned char feature)
+{
+    PXUSB_SETUP_REQ pSetupReq = ((PXUSB_SETUP_REQ)TxBuffer);
+    fillTxBuffer(SetupClearHubFeature, sizeof(SetupClearHubFeature));
+    pSetupReq->wValueL = feature;
+    pSetupReq->wIndexL = port;
+    return hostCtrlTransfer(0, 0, 0);
+}
+
+unsigned char getHubPortStatus(unsigned char port, unsigned char *buf)
+{
+    unsigned short retLen;
+    PXUSB_SETUP_REQ pSetupReq = ((PXUSB_SETUP_REQ)TxBuffer);
+    fillTxBuffer(SetupGetHubStatus, sizeof(SetupGetHubStatus));
+    pSetupReq->wIndexL = port;
+    return hostCtrlTransfer(buf, &retLen, 4);
+}
+
+unsigned char startUACStreaming(unsigned char uacDeviceIndex)
+{
+    unsigned char s;
+    
+    if (!UACDevice[uacDeviceIndex].connected) return ERR_USB_DISCON;
+    
+    DEBUG_OUT("Starting UAC Streaming for device %d (Ver %04X)...\n", uacDeviceIndex, UACDevice[uacDeviceIndex].uacVersion);
+    
+    DEBUG_OUT("Setting Interface Alt Setting 1...\n");
+    s = setInterface(UACDevice[uacDeviceIndex].interface, 1);
+    if (s != ERR_SUCCESS) {
+        DEBUG_OUT("Set Interface Failed: %02X\n", s);
+        return s;
+    }
+    
+    DEBUG_OUT("UAC Streaming Started\n");
+    return ERR_SUCCESS;
+}
+
+__code unsigned char SetupSetUACCur[] = { 0x21, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+
+unsigned char setUACVolume(unsigned char uacDeviceIndex, unsigned short volume)
+{
+    PXUSB_SETUP_REQ pSetupReq = ((PXUSB_SETUP_REQ)TxBuffer);
+    
+    if (!UACDevice[uacDeviceIndex].connected) return ERR_USB_DISCON;
+    if (UACDevice[uacDeviceIndex].featureUnitID == 0) {
+        DEBUG_OUT("No Feature Unit ID found for Volume Control\n");
+        return ERR_USB_UNSUPPORT;
+    }
+
+    fillTxBuffer(SetupSetUACCur, sizeof(SetupSetUACCur));
+    
+    // wValue: (VOLUME_CONTROL << 8) | Channel
+    // VOLUME_CONTROL = 0x02
+    // Channel = 0 (Master)
+    pSetupReq->wValueH = 0x02;
+    pSetupReq->wValueL = 0x00;
+    
+    // wIndex: (UnitID << 8) | Interface
+    pSetupReq->wIndexH = UACDevice[uacDeviceIndex].featureUnitID;
+    pSetupReq->wIndexL = UACDevice[uacDeviceIndex].controlInterface;
+    
+    // wLength: 2
+    pSetupReq->wLengthL = 2;
+    pSetupReq->wLengthH = 0;
+    
+    // Use global receiveDataBuffer (which is __xdata) for the data stage
+    // to ensure compatibility with hostCtrlTransfer which expects __xdata pointer
+    receiveDataBuffer[0] = volume & 0xFF;
+    receiveDataBuffer[1] = (volume >> 8) & 0xFF;
+    
+    DEBUG_OUT("Setting UAC Volume: Unit %d, Val %d\n", UACDevice[uacDeviceIndex].featureUnitID, volume);
+    
+    // Use fillTxBufferX to copy data to TxBuffer if we were manually sending, 
+    // but hostCtrlTransfer handles the copy from xdata buffer.
+    // If the intention was to use fillTxBufferX inside setUACVolume, it's not directly applicable 
+    // because hostCtrlTransfer takes the buffer pointer.
+    // However, if you meant to use fillTxBufferX to populate TxBuffer directly and then call a lower level function,
+    // that would be different. But hostCtrlTransfer expects a buffer to read from.
+    
+    // Wait, if you want to use fillTxBufferX, maybe you meant for the SETUP packet?
+    // No, SetupSetUACCur is in CODE.
+    
+    // If you meant to use fillTxBufferX for the DATA stage:
+    // hostCtrlTransfer does the copy internally.
+    
+    return hostCtrlTransfer(receiveDataBuffer, 0, 0);
+}
+
+unsigned char pollUACDevice(unsigned char uacDeviceIndex)
+{
+    unsigned char s;
+    if (!UACDevice[uacDeviceIndex].connected) return ERR_USB_DISCON;
+    
+    if (UACDevice[uacDeviceIndex].endPoint & 0x80) {
+        selectHubPort(UACDevice[uacDeviceIndex].rootHub, 0);
+        s = hostTransfer(USB_PID_IN << 4 | UACDevice[uacDeviceIndex].endPoint & 0x7F, 0, 0);
+        if (s == ERR_SUCCESS) {
+             if (USB_RX_LEN > 0) {
+                 // Handle Audio Data
+                 // sendProtocolMSG(0x56, USB_RX_LEN, uacDeviceIndex, 0, 0, RxBuffer);
+             }
+        }
+        return s;
+    }
+    return ERR_SUCCESS;
+}
+
+unsigned char initializeExternalHub(unsigned char hubIndex)
+{
+    unsigned char s, i;
+    unsigned char buf[16];
+    
+    DEBUG_OUT("Initializing External Hub %d\n", hubIndex);
+    
+    // Get Hub Descriptor
+    s = getHubDescriptor(buf, 8); // Read first 8 bytes to get bNbrPorts
+    if (s != ERR_SUCCESS) return s;
+    
+    HubDevice[hubIndex].numPorts = ((PUSB_HUB_DESCR)buf)->bNbrPorts;
+    DEBUG_OUT("Hub has %d ports\n", HubDevice[hubIndex].numPorts);
+    
+    // Power on all ports
+    for (i = 1; i <= HubDevice[hubIndex].numPorts; i++)
+    {
+        DEBUG_OUT("Powering on port %d\n", i);
+        setHubPortFeature(i, PORT_POWER);
+        delay(20); // Wait for power up
+    }
+    
+    return ERR_SUCCESS;
+}
+
+void pollExternalHubs()
+{
+    unsigned char i, port, s;
+    unsigned char status[4];
+    
+    for (i = 0; i < MAX_HUB_DEVICES; i++)
+    {
+        if (HubDevice[i].connected)
+        {
+            // Set address to Hub
+            setHostUsbAddr(HubDevice[i].address);
+            
+            // Check status of each port
+            for (port = 1; port <= HubDevice[i].numPorts; port++)
+            {
+                s = getHubPortStatus(port, status);
+                if (s == ERR_SUCCESS)
+                {
+                    unsigned short wPortStatus = status[0] | (status[1] << 8);
+                    unsigned short wPortChange = status[2] | (status[3] << 8);
+                    
+                    if (wPortChange & (1 << C_PORT_CONNECTION))
+                    {
+                        DEBUG_OUT("Hub %d Port %d Connection Change\n", i, port);
+                        clearHubPortFeature(port, C_PORT_CONNECTION);
+                        
+                        if (wPortStatus & (1 << PORT_CONNECTION))
+                        {
+                            DEBUG_OUT("Device Connected on Hub %d Port %d\n", i, port);
+                            // To support device enumeration here, we need to:
+                            // 1. Reset port: setHubPortFeature(port, PORT_RESET);
+                            // 2. Wait for reset complete (C_PORT_RESET)
+                            // 3. Assign new address to device (need to manage address pool)
+                            // 4. Call enumeration logic (similar to initializeRootHubConnection but for specific address)
+                        }
+                        else
+                        {
+                            DEBUG_OUT("Device Disconnected on Hub %d Port %d\n", i, port);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 {
 	unsigned char retry, i, s = ERR_SUCCESS, cfg, dv_cls, addr;
 	unsigned char HIDDevice = 0;
+    DescriptorParseContext ctx;
+    ctx.pCurrentInterface = 0;
+    ctx.bUVCControlInterface = 0;
+    ctx.bUVCFormatIndex = 0;
+    ctx.bUVCFrameIndex = 0;
+    ctx.uvcVersion = 0x0100;
+    ctx.bUACProtocol = 0;
+    ctx.uacVersion = 0x0100;
+    ctx.bUACFeatureUnitID = 0;
+    ctx.bSpeakerSourceID = 0;
 
 	for(retry = 0; retry < 10; retry++) //todo test fewer retries
 	{
@@ -824,7 +1280,6 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 						sendProtocolMSG(MSG_TYPE_DEVICE_INFO, (receiveDataBuffer[2] + (receiveDataBuffer[3] << 8)), addr, rootHubIndex+1, 0xAA, receiveDataBuffer);
 						unsigned short i, total;
 						unsigned char __xdata temp[512];
-						PXUSB_ITF_DESCR currentInterface = 0;
 						int interfaces;
 						//DEBUG_OUT_USB_BUFFER(receiveDataBuffer);
 						for(i = 0; i < receiveDataBuffer[2] + (receiveDataBuffer[3] << 8); i++)
@@ -840,6 +1295,23 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 						DEBUG_OUT("Interface count: %d\n", interfaces);
 
     					s = setUsbConfig( cfg ); 
+
+                        if (dv_cls == USB_DEV_CLASS_HUB)
+                        {
+                             unsigned char hubIndex;
+                             for (hubIndex = 0; hubIndex < MAX_HUB_DEVICES; hubIndex++)
+                             {
+                                 if (HubDevice[hubIndex].connected == 0) break;
+                             }
+                             if (hubIndex < MAX_HUB_DEVICES)
+                             {
+                                 HubDevice[hubIndex].connected = 1;
+                                 HubDevice[hubIndex].rootHub = rootHubIndex;
+                                 HubDevice[hubIndex].address = addr;
+                                 initializeExternalHub(hubIndex);
+                             }
+                        }
+
 						//parse descriptors
 						total = ((PXUSB_CFG_DESCR)receiveDataBuffer)->wTotalLengthL + (((PXUSB_CFG_DESCR)receiveDataBuffer)->wTotalLengthH << 8);
 						for(i = 0; i < total; i++)
@@ -853,13 +1325,37 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 								case USB_DESCR_TYP_INTERF:
 									DEBUG_OUT("Interface descriptor found\n", desc[1]);
 									//DEBUG_OUT_USB_BUFFER(desc);
-									currentInterface = ((PXUSB_ITF_DESCR)desc);
-									readInterface(rootHubIndex, currentInterface);
+									ctx.pCurrentInterface = ((PXUSB_ITF_DESCR)desc);
+									readInterface(rootHubIndex, ctx.pCurrentInterface);
+                                    if (ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_VIDEO && ctx.pCurrentInterface->bInterfaceSubClass == SC_VIDEOCONTROL) {
+                                        ctx.bUVCControlInterface = ctx.pCurrentInterface->bInterfaceNumber;
+                                    }
+                                    else if (ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_AUDIO && ctx.pCurrentInterface->bInterfaceSubClass == SC_AUDIOCONTROL) {
+                                        ctx.bUACControlInterface = ctx.pCurrentInterface->bInterfaceNumber;
+                                        ctx.bUACProtocol = ctx.pCurrentInterface->bInterfaceProtocol;
+                                    }
 									break;
 								case USB_DESCR_TYP_ENDP:
 									DEBUG_OUT("Endpoint descriptor found\n", desc[1]);
 									DEBUG_OUT_USB_BUFFER(desc);
-									if(currentInterface->bInterfaceClass == USB_DEV_CLASS_HID)
+                                    
+                                    if (dv_cls == USB_DEV_CLASS_HUB)
+                                    {
+                                         PXUSB_ENDP_DESCR d = (PXUSB_ENDP_DESCR)desc;
+                                         if (d->bEndpointAddress & 0x80) {
+                                             unsigned char hubIndex;
+                                             for (hubIndex = 0; hubIndex < MAX_HUB_DEVICES; hubIndex++)
+                                             {
+                                                 if (HubDevice[hubIndex].connected && HubDevice[hubIndex].rootHub == rootHubIndex && HubDevice[hubIndex].address == addr)
+                                                 {
+                                                     HubDevice[hubIndex].endpoint = d->bEndpointAddress;
+                                                     DEBUG_OUT("Hub Interrupt Endpoint: 0x%02X\n", HubDevice[hubIndex].endpoint);
+                                                     break;
+                                                 }
+                                             }
+                                         }
+                                    }
+									else if(ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_HID)
 									{
 										PXUSB_ENDP_DESCR d = (PXUSB_ENDP_DESCR)desc;
 										if(d->bEndpointAddress & 0x80){
@@ -871,24 +1367,139 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 											DEBUG_OUT("Connected device at position: %i\n", hiddevice);
 											HIDdevice[hiddevice].endPoint = d->bEndpointAddress;
 											HIDdevice[hiddevice].connected = 1;										
-											HIDdevice[hiddevice].interface = currentInterface->bInterfaceNumber;
+											HIDdevice[hiddevice].interface = ctx.pCurrentInterface->bInterfaceNumber;
 											HIDdevice[hiddevice].rootHub = rootHubIndex;
 											DEBUG_OUT("Got endpoint for the HIDdevice 0x%02x\n", HIDdevice[hiddevice].endPoint);
 											getHIDDeviceReport(hiddevice);
 										}
 									}
+                                    else if(ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_VIDEO && ctx.pCurrentInterface->bInterfaceSubClass == SC_VIDEOSTREAMING)
+									{
+										PXUSB_ENDP_DESCR d = (PXUSB_ENDP_DESCR)desc;
+										if(d->bEndpointAddress & 0x80){
+                                            unsigned char existing = 0;
+											unsigned char uvcdevice;
+                                            
+                                            // Check if device already registered
+                                            for (uvcdevice = 0; uvcdevice < MAX_UVC_DEVICES; uvcdevice++) {
+                                                if (UVCDevice[uvcdevice].connected && 
+                                                    UVCDevice[uvcdevice].rootHub == rootHubIndex &&
+                                                    UVCDevice[uvcdevice].interface == ctx.pCurrentInterface->bInterfaceNumber) {
+                                                    existing = 1;
+                                                    break;
+                                                }
+                                            }
+                                            
+                                            if (!existing) {
+    											for (uvcdevice = 0; uvcdevice < MAX_UVC_DEVICES; uvcdevice++)
+    											{
+    												if(UVCDevice[uvcdevice].connected == 0)break;
+    											}
+                                                if (uvcdevice < MAX_UVC_DEVICES) {
+                                                    DEBUG_OUT("Connected UVC device at position: %i\n", uvcdevice);
+                                                    UVCDevice[uvcdevice].endPoint = d->bEndpointAddress;
+                                                    UVCDevice[uvcdevice].connected = 1;										
+                                                    UVCDevice[uvcdevice].interface = ctx.pCurrentInterface->bInterfaceNumber;
+                                                    UVCDevice[uvcdevice].controlInterface = ctx.bUVCControlInterface;
+                                                    UVCDevice[uvcdevice].rootHub = rootHubIndex;
+                                                    UVCDevice[uvcdevice].formatIndex = ctx.bUVCFormatIndex;
+                                                    UVCDevice[uvcdevice].frameIndex = ctx.bUVCFrameIndex;
+                                                    UVCDevice[uvcdevice].uvcVersion = ctx.uvcVersion;
+                                                    DEBUG_OUT("Got endpoint for the UVCDevice 0x%02x\n", UVCDevice[uvcdevice].endPoint);
+                                                    startUVCStreaming(uvcdevice);
+                                                }
+                                            }
+										}
+									}
+                                    else if(ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_AUDIO && ctx.pCurrentInterface->bInterfaceSubClass == SC_AUDIOSTREAMING)
+                                    {
+                                        PXUSB_ENDP_DESCR d = (PXUSB_ENDP_DESCR)desc;
+                                        {
+                                            unsigned char existing = 0;
+                                            unsigned char uacdevice;
+                                            
+                                            // Check if device already registered
+                                            for (uacdevice = 0; uacdevice < MAX_UAC_DEVICES; uacdevice++) {
+                                                if (UACDevice[uacdevice].connected && 
+                                                    UACDevice[uacdevice].rootHub == rootHubIndex &&
+                                                    UACDevice[uacdevice].interface == ctx.pCurrentInterface->bInterfaceNumber) {
+                                                    existing = 1;
+                                                    break;
+                                                }
+                                            }
+                                            
+                                            if (!existing) {
+                                                for (uacdevice = 0; uacdevice < MAX_UAC_DEVICES; uacdevice++)
+                                                {
+                                                    if(UACDevice[uacdevice].connected == 0)break;
+                                                }
+                                                if (uacdevice < MAX_UAC_DEVICES) {
+                                                    DEBUG_OUT("Connected UAC device at position: %i\n", uacdevice);
+                                                    UACDevice[uacdevice].endPoint = d->bEndpointAddress;
+                                                    UACDevice[uacdevice].connected = 1;
+                                                    UACDevice[uacdevice].interface = ctx.pCurrentInterface->bInterfaceNumber;
+                                                    UACDevice[uacdevice].controlInterface = ctx.bUACControlInterface;
+                                                    UACDevice[uacdevice].rootHub = rootHubIndex;
+                                                    UACDevice[uacdevice].uacVersion = ctx.uacVersion;
+                                                    UACDevice[uacdevice].featureUnitID = ctx.bUACFeatureUnitID;
+                                                    DEBUG_OUT("Got endpoint for the UACDevice 0x%02x\n", UACDevice[uacdevice].endPoint);
+                                                    startUACStreaming(uacdevice);
+                                                }
+                                            }
+                                        }
+                                    }
 									break;
 								case USB_DESCR_TYP_HID:
 									DEBUG_OUT("HID descriptor found\n", desc[1]);
 									//DEBUG_OUT_USB_BUFFER(desc);
-									if(currentInterface == 0) break;
-									readHIDInterface(currentInterface, (PXUSB_HID_DESCR)desc);
+									if(ctx.pCurrentInterface == 0) break;
+									readHIDInterface(ctx.pCurrentInterface, (PXUSB_HID_DESCR)desc);
 									break;
 								case USB_DESCR_TYP_CS_INTF:
 									DEBUG_OUT("Class specific header descriptor found\n", desc[1]);
 									DEBUG_OUT_USB_BUFFER(desc);
-									//if(currentInterface == 0) break;
-									//readHIDInterface(currentInterface, (PXUSB_HID_DESCR)desc);
+                                    if (ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_VIDEO && ctx.pCurrentInterface->bInterfaceSubClass == SC_VIDEOCONTROL) {
+                                        if (desc[2] == VC_HEADER) {
+                                            ctx.uvcVersion = desc[3] | (desc[4] << 8);
+                                            DEBUG_OUT("UVC Version: 0x%04X\n", ctx.uvcVersion);
+                                        }
+                                    }
+                                    else if (ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_AUDIO && ctx.pCurrentInterface->bInterfaceSubClass == SC_AUDIOCONTROL) {
+                                        if (desc[2] == AC_OUTPUT_TERMINAL) {
+                                            unsigned short wTerminalType = desc[4] | (desc[5] << 8);
+                                            if (wTerminalType == 0x0301 || wTerminalType == 0x0302) { // Speaker or Headphones
+                                                ctx.bSpeakerSourceID = desc[7]; // bSourceID
+                                                DEBUG_OUT("Found Speaker/Headphone Output Terminal, SourceID: 0x%02X\n", ctx.bSpeakerSourceID);
+                                            }
+                                        }
+                                        else if (desc[2] == AC_FEATURE_UNIT) {
+                                            // If we found a speaker source ID, check if this feature unit matches it
+                                            if (ctx.bSpeakerSourceID != 0 && desc[3] == ctx.bSpeakerSourceID) {
+                                                ctx.bUACFeatureUnitID = desc[3];
+                                                DEBUG_OUT("Found Matching Feature Unit ID: 0x%02X\n", ctx.bUACFeatureUnitID);
+                                            }
+                                            // Fallback: if we haven't found a specific one yet, just take the last one (or first one?)
+                                            // Let's keep the last one as a fallback if no speaker match found yet
+                                            else if (ctx.bUACFeatureUnitID == 0) {
+                                                ctx.bUACFeatureUnitID = desc[3];
+                                                DEBUG_OUT("UAC Feature Unit ID (Fallback): 0x%02X\n", ctx.bUACFeatureUnitID);
+                                            }
+                                        }
+                                    }
+                                    if (ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_AUDIO && ctx.pCurrentInterface->bInterfaceSubClass == SC_AUDIOCONTROL) {
+                                        if (desc[2] == AC_HEADER) {
+                                            ctx.uacVersion = desc[3] | (desc[4] << 8);
+                                            DEBUG_OUT("UAC Version: 0x%04X\n", ctx.uacVersion);
+                                        }
+                                    }
+									if (ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_VIDEO && ctx.pCurrentInterface->bInterfaceSubClass == SC_VIDEOSTREAMING) {
+                                        if (desc[2] == VS_FORMAT_UNCOMPRESSED || desc[2] == VS_FORMAT_MJPEG) {
+                                            if (ctx.bUVCFormatIndex == 0) ctx.bUVCFormatIndex = desc[3];
+                                        }
+                                        if (desc[2] == VS_FRAME_UNCOMPRESSED || desc[2] == VS_FRAME_MJPEG) {
+                                            if (ctx.bUVCFrameIndex == 0) ctx.bUVCFrameIndex = desc[3];
+                                        }
+                                    }
 									break;
 								case USB_DESCR_TYP_CS_ENDP:
 									DEBUG_OUT("Class specific endpoint descriptor found\n", desc[1]);

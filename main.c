@@ -32,5 +32,10 @@ void main()
         processUart();
         s = checkRootHubConnections();
         pollHIDdevice();
+        pollUVCDevice(0);
+        pollUVCDevice(1);
+        pollUACDevice(0);
+        pollUACDevice(1);
+        pollExternalHubs();
     }
 }
