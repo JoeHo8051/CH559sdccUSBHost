@@ -533,16 +533,6 @@ struct
     unsigned short uvcVersion;
 }  __xdata UVCDevice[MAX_UVC_DEVICES];
 
-#define MAX_HUB_DEVICES 2
-struct
-{
-    unsigned char connected;
-    unsigned char rootHub;
-    unsigned char address;
-    unsigned char endpoint; // Interrupt endpoint
-    unsigned char numPorts;
-} __xdata HubDevice[MAX_HUB_DEVICES];
-
 #define MAX_UAC_DEVICES 2
 struct 
 {
@@ -598,18 +588,6 @@ void resetHubDevices(unsigned char hubindex)
             UVCDevice[deviceIndex].uvcVersion = 0x0100;
         }
 	}
-    
-    // Reset Hub Devices
-    for (deviceIndex = 0; deviceIndex < MAX_HUB_DEVICES; deviceIndex++)
-    {
-        if(HubDevice[deviceIndex].rootHub == hubindex){
-            HubDevice[deviceIndex].connected = 0;
-            HubDevice[deviceIndex].rootHub = 0;
-            HubDevice[deviceIndex].address = 0;
-            HubDevice[deviceIndex].endpoint = 0;
-            HubDevice[deviceIndex].numPorts = 0;
-        }
-    }
     
     // Reset UAC Devices
     for (deviceIndex = 0; deviceIndex < MAX_UAC_DEVICES; deviceIndex++)
@@ -1345,22 +1323,6 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 
     					s = setUsbConfig( cfg ); 
 
-                        if (dv_cls == USB_DEV_CLASS_HUB)
-                        {
-                             unsigned char hubIndex;
-                             for (hubIndex = 0; hubIndex < MAX_HUB_DEVICES; hubIndex++)
-                             {
-                                 if (HubDevice[hubIndex].connected == 0) break;
-                             }
-                             if (hubIndex < MAX_HUB_DEVICES)
-                             {
-                                 HubDevice[hubIndex].connected = 1;
-                                 HubDevice[hubIndex].rootHub = rootHubIndex;
-                                 HubDevice[hubIndex].address = addr;
-                                 initializeExternalHub(hubIndex);
-                             }
-                        }
-
 						//parse descriptors
 						total = ((PXUSB_CFG_DESCR)receiveDataBuffer)->wTotalLengthL + (((PXUSB_CFG_DESCR)receiveDataBuffer)->wTotalLengthH << 8);
 						for(i = 0; i < total; i++)
@@ -1388,23 +1350,7 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 									DEBUG_OUT("Endpoint descriptor found\n", desc[1]);
 									DEBUG_OUT_USB_BUFFER(desc);
                                     
-                                    if (dv_cls == USB_DEV_CLASS_HUB)
-                                    {
-                                         PXUSB_ENDP_DESCR d = (PXUSB_ENDP_DESCR)desc;
-                                         if (d->bEndpointAddress & 0x80) {
-                                             unsigned char hubIndex;
-                                             for (hubIndex = 0; hubIndex < MAX_HUB_DEVICES; hubIndex++)
-                                             {
-                                                 if (HubDevice[hubIndex].connected && HubDevice[hubIndex].rootHub == rootHubIndex && HubDevice[hubIndex].address == addr)
-                                                 {
-                                                     HubDevice[hubIndex].endpoint = d->bEndpointAddress;
-                                                     DEBUG_OUT("Hub Interrupt Endpoint: 0x%02X\n", HubDevice[hubIndex].endpoint);
-                                                     break;
-                                                 }
-                                             }
-                                         }
-                                    }
-									else if(ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_HID)
+									if(ctx.pCurrentInterface->bInterfaceClass == USB_DEV_CLASS_HID)
 									{
 										PXUSB_ENDP_DESCR d = (PXUSB_ENDP_DESCR)desc;
 										if(d->bEndpointAddress & 0x80){
