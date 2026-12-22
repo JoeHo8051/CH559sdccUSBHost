@@ -106,5 +106,15 @@ unsigned char checkRootHubConnections();
 
 void resetHubDevices(unsigned char hubindex);
 void pollHIDdevice();
+void selectHubPort(unsigned char rootHubIndex, unsigned char HubPortIndex);
+
+/* Generic host transfer helpers used by the CDC / USB-UART bridge (cdc_bridge.c).
+ * Implemented in USBHost.c, which owns the RxBuffer/TxBuffer DMA areas. */
+unsigned char usbHostCtrlRequest(unsigned char reqType, unsigned char req,
+                                unsigned short wValue, unsigned short wIndex,
+                                unsigned char __xdata *buf, unsigned short len);
+unsigned char usbHostBulkTransfer(unsigned char ep, unsigned char dirIn,
+                                  unsigned char tog,
+                                  unsigned char __xdata *buf, unsigned char len);
 
 #endif

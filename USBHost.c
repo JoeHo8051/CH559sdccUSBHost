@@ -1,5 +1,6 @@
 #include "CH559.h"
 #include "USBHost.h"
+#include "cdc_bridge.h"
 #include "util.h"
 #include "uart.h"
 #include <string.h>
@@ -298,20 +299,17 @@ unsigned char hostCtrlTransfer(unsigned char __xdata *DataBuf, unsigned short *R
 		else
 		{
 			DEBUG_OUT("Remaining bytes to write %i", RemLen);
-			//todo rework this TxBuffer overwritten
+			/* Control-OUT data stage: SETUP has already been sent, so the
+			 * TxBuffer DMA area can be reused for the payload. The original
+			 * code never copied the data (and mangled it with a SET_PORT
+			 * hack), which broke SET_LINE_CODING / vendor register writes. */
 			while (RemLen)
 			{
 				delayUs(200);
 				UH_TX_LEN = RemLen >= endpoint0Size ? endpoint0Size : RemLen;
-				//memcpy(TxBuffer, pBuf, UH_TX_LEN);
+				for (i = 0; i < UH_TX_LEN; i++)
+					TxBuffer[i] = pBuf[i];
 				pBuf += UH_TX_LEN;
-				if (pBuf[1] == 0x09)
-				{
-					SetPort = SetPort ^ 1 ? 1 : 0;
-					*pBuf = SetPort;
-
-					DEBUG_OUT("SET_PORT  %02X  %02X ", *pBuf, SetPort);
-				}
 				DEBUG_OUT("Sending %i bytes\n", (uint16_t)UH_TX_LEN);
 				s = hostTransfer(USB_PID_OUT << 4, UH_TX_CTRL, 10000);
 				if (s != ERR_SUCCESS)
@@ -340,6 +338,58 @@ void fillTxBuffer(PUINT8C data, unsigned char len)
 	for(i = 0; i < len; i++)
 		TxBuffer[i] = data[i];
 	DEBUG_OUT("fillTxBuffer done\n", len);
+}
+
+/* ------------------------------------------------------------------------- *
+ * Generic control request (vendor / class / standard), used by cdc_bridge.c.
+ * Builds the 8-byte SETUP packet directly in the host TX DMA buffer.
+ * buf/len describe the optional DATA stage (IN or OUT depends on reqType).
+ * ------------------------------------------------------------------------- */
+unsigned char usbHostCtrlRequest(unsigned char reqType, unsigned char req,
+                                unsigned short wValue, unsigned short wIndex,
+                                unsigned char __xdata *buf, unsigned short len)
+{
+	PXUSB_SETUP_REQ p = (PXUSB_SETUP_REQ)TxBuffer;
+	p->bRequestType = reqType;
+	p->bRequest     = req;
+	p->wValueL = (unsigned char)(wValue & 0xFF);
+	p->wValueH = (unsigned char)(wValue >> 8);
+	p->wIndexL = (unsigned char)(wIndex & 0xFF);
+	p->wIndexH = (unsigned char)(wIndex >> 8);
+	p->wLengthL = (unsigned char)(len & 0xFF);
+	p->wLengthH = (unsigned char)(len >> 8);
+	return hostCtrlTransfer(buf, 0, len);
+}
+
+/* ------------------------------------------------------------------------- *
+ * Bulk transaction on a non-zero endpoint.
+ *   dirIn=1 : returns received byte count (<=64), 0xFF on NAK/error
+ *   dirIn=0 : returns 0 on ACK, 0xFF on error
+ * tog is the caller's DATA0/DATA1 state (0/1); flip it only on success.
+ * ------------------------------------------------------------------------- */
+unsigned char usbHostBulkTransfer(unsigned char ep, unsigned char dirIn,
+                                 unsigned char tog,
+                                 unsigned char __xdata *buf, unsigned char len)
+{
+	unsigned char s, i, n;
+	unsigned char t = tog ? (bUH_R_TOG | bUH_T_TOG) : 0;
+
+	if (dirIn)
+	{
+		s = hostTransfer((USB_PID_IN << 4) | (ep & USB_ENDP_ADDR_MASK), t, 0);
+		if (s != ERR_SUCCESS) return 0xFF;
+		n = USB_RX_LEN;
+		if (n > len) n = len;
+		for (i = 0; i < n; i++) buf[i] = RxBuffer[i];
+		return n;
+	}
+
+	if (len == 0) return 0;
+	if (len > MAX_PACKET_SIZE) len = MAX_PACKET_SIZE;
+	for (i = 0; i < len; i++) TxBuffer[i] = buf[i];
+	UH_TX_LEN = len;
+	s = hostTransfer((USB_PID_OUT << 4) | (ep & USB_ENDP_ADDR_MASK), t, 0);
+	return (s == ERR_SUCCESS) ? 0 : 0xFF;
 }
 
 unsigned char getDeviceDescriptor()
@@ -520,6 +570,7 @@ struct
 void resetHubDevices(unsigned char hubindex)
 {
 	 __xdata unsigned char hiddevice;
+    cdcDeviceReset(hubindex);          /* drop bridge state on detach/re-enum */
     VendorProductID[hubindex].idVendorL = 0;
     VendorProductID[hubindex].idVendorH = 0;
     VendorProductID[hubindex].idProductL = 0;
@@ -772,6 +823,7 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 {
 	unsigned char retry, i, s = ERR_SUCCESS, cfg, dv_cls, addr;
 	unsigned char HIDDevice = 0;
+	unsigned short vid, pid;
 
 	for(retry = 0; retry < 10; retry++) //todo test fewer retries
 	{
@@ -799,6 +851,9 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 		if ( s == ERR_SUCCESS )
 		{
 			dv_cls = ((PXUSB_DEV_DESCR)receiveDataBuffer)->bDeviceClass;
+			vid = (unsigned short)receiveDataBuffer[8] | ((unsigned short)receiveDataBuffer[9] << 8);
+			pid = (unsigned short)receiveDataBuffer[10] | ((unsigned short)receiveDataBuffer[11] << 8);
+			cdcIdentifyChip(vid, pid);
 			DEBUG_OUT( "Device class %i\n", dv_cls);
 			DEBUG_OUT( "Max packet size %i\n", ((PXUSB_DEV_DESCR)receiveDataBuffer)->bMaxPacketSize0);
     		VendorProductID[rootHubIndex].idVendorL = ((PXUSB_DEV_DESCR)receiveDataBuffer)->idVendorL;
@@ -856,13 +911,19 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 									currentInterface = ((PXUSB_ITF_DESCR)desc);
 									readInterface(rootHubIndex, currentInterface);
 									break;
-								case USB_DESCR_TYP_ENDP:
-									DEBUG_OUT("Endpoint descriptor found\n", desc[1]);
-									DEBUG_OUT_USB_BUFFER(desc);
-									if(currentInterface->bInterfaceClass == USB_DEV_CLASS_HID)
-									{
-										PXUSB_ENDP_DESCR d = (PXUSB_ENDP_DESCR)desc;
-										if(d->bEndpointAddress & 0x80){
+							case USB_DESCR_TYP_ENDP:
+							{
+								PXUSB_ENDP_DESCR d = (PXUSB_ENDP_DESCR)desc;
+								DEBUG_OUT("Endpoint descriptor found\n", desc[1]);
+								DEBUG_OUT_USB_BUFFER(desc);
+								/* Collect bulk IN/OUT endpoints of serial devices.
+								 * CDC interrupt notification endpoints are ignored. */
+								cdcCollectEndpoint(rootHubIndex,
+									currentInterface ? currentInterface->bInterfaceClass : 0,
+									d->bEndpointAddress, d->bmAttributes, d->wMaxPacketSizeL);
+								if(currentInterface != 0 && currentInterface->bInterfaceClass == USB_DEV_CLASS_HID)
+								{
+									if(d->bEndpointAddress & 0x80){
 											unsigned char hiddevice;
 											for (hiddevice = 0; hiddevice < MAX_HID_DEVICES; hiddevice++)
 											{
@@ -877,6 +938,7 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 											getHIDDeviceReport(hiddevice);
 										}
 									}
+								}
 									break;
 								case USB_DESCR_TYP_HID:
 									DEBUG_OUT("HID descriptor found\n", desc[1]);
@@ -900,9 +962,12 @@ unsigned char initializeRootHubConnection(unsigned char rootHubIndex)
 									DEBUG_OUT("Unexpected descriptor type: %02X\n", desc[1]);
 									DEBUG_OUT_USB_BUFFER(desc);
 							}
-							i += desc[0];
-						}
-						return ERR_SUCCESS;
+						i += desc[0];
+					}
+					/* SetConfiguration has already been issued above; now run
+					 * the chip-specific line coding / modem control sequence. */
+					cdcDeviceConfig(rootHubIndex, addr);
+					return ERR_SUCCESS;
 					}			
 				}
 			}

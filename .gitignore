@@ -1,0 +1,14 @@
+# SDCC build artefacts (root directory only; SDCC/lib/src/**/*.asm is tracked)
+/*.asm
+/*.lst
+/*.rel
+/*.rst
+/*.sym
+/*.ihx
+/*.lk
+/*.map
+/*.mem
+
+# native simulator build artefacts
+/sim/*.o
+/sim/cp2102_sim
